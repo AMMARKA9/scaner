@@ -1,0 +1,6 @@
+{
+  "name": "SnapDoc",
+  "description": "ماسح ضوئي ذكي للمستندات بواجهة عربية كاملة ويعمل بدون إنترنت مع قص وتصحيح المنظور وإزالة الظلال واستخراج النص وحماية PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

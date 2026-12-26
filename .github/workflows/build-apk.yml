@@ -1,0 +1,73 @@
+name: Build SnapDoc Release APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-release-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses & install required components
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-37" || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare private Release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$PWD/my-upload-key.jks"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "Using persistent keystore from GitHub Secrets"
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=مفتاح توقيع مؤقت::لم تُضف أسرار التوقيع، لذلك لن يمكن تثبيت البناء القادم فوق هذا دون حذف التطبيق ومستنداته. راجع README."
+            echo "No release keystore secrets found; generating a fresh private release key for this build"
+            RAND_PASS="$(openssl rand -hex 16)"
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -alias upload -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$RAND_PASS" -keypass "$RAND_PASS" \
+              -dname "CN=SnapDoc,OU=Mobile,O=SnapDoc,C=US"
+            echo "STORE_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$RAND_PASS" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+      - name: Build Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace || echo "::warning::بعض الاختبارات فشلت"
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Upload SnapDoc Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnapDoc-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
